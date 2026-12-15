@@ -1,0 +1,2167 @@
+---
+title: "Gun Violence Analysis in the United States, 2014–2023"
+authors: "David Nganga & Caroline Alexander"
+date: today
+format: 
+ html: 
+  self-contained: true
+  embed-resources: true
+  toc: true
+  code-fold: false
+execute:
+  eval: true # Evaluate code
+  echo: true # Show code
+  error: true # Allows code execution with errors ignored
+  warning: false # Suppress warnings
+  message: false # suppress messages
+editor_options:
+  editor: visual
+  chunk_output_type: inline
+---
+
+## **1. Gun Violence Data Dictionary and Dataset Overview**
+
+### **Description**
+
+This data contains information on instances of gun violence documented in the United States from January 1st 2014 through December 31st, 2023. The data is contained in [gun_violence_geo.csv](https://drive.google.com/file/d/1r7ExwjDfNVKTBV1X8e3Fi5HUdXIZ7YUY/view?usp=sharing).
+
+### **Source**
+
+The data was obtained from the [Gun Violence Archive](http://www.gunviolencearchive.org/). From the organization’s description:
+
+Gun Violence Archive (GVA) is a not for profit corporation formed in 2013 to provide free online public access to accurate information about gun-related violence in the United States. GVA will collect and check for accuracy, comprehensive information about gun-related violence in the U.S. and then post and disseminate it online.
+
+Although there are possible limitations in its comprehensiveness, [research](https://jamanetwork.com/journals/jamanetworkopen/fullarticle/2805517) supports the utility of the data provided by the Gun Violence Archive for public health research and quantifying the amount of gun violence occurring throughout the United States. More details regarding methodology and data is available at [https://www.gunviolencearchive.org](https://www.gunviolencearchive.org/).
+
+![](images/clipboard-3605098618.png)
+
+# Loading Packages
+
+```{r}
+library(tidyverse)
+library(skimr)
+library(naniar)
+library(lubridate)
+library(stringr)
+library(flextable)
+library(jsonlite)
+library("broom")
+
+```
+
+# Loading Dataset
+
+```{r}
+gun_violence_dataset<-read_csv("gun_violence_geo.csv")
+```
+
+### Exploring Variables & Types using `glimpse()`
+
+```{r}
+gun_violence_dataset|>
+  glimpse()
+```
+
+### Checking Missing values using `skim()`
+
+Skimming data
+
+```{r}
+gun_violence_dataset|>
+  skim()
+  
+```
+
+### Dataset dimensions check
+
+```{r}
+gun_violence_dataset |>
+  nrow()
+gun_violence_dataset |>
+  ncol()
+```
+
+# Section2: Data Cleaning and Pre-processing.
+
+### 2.1 Checking duplicates
+
+```{r}
+gun_violence_dataset |>
+  summarise(
+    total_records = n(),
+    unique_incidents = n_distinct(incident_id),
+    duplicate_incidents = n() - n_distinct(incident_id)
+  )
+```
+
+We have zero duplicated data sets
+
+### 2.2 Examining missing values
+
+`naniar` package is used with `gg_miss_var()` to visualize missing values.
+
+```{r}
+# Visualizing missing values
+
+gun_violence_dataset |>
+  gg_miss_var(show_pct = TRUE) +
+  
+  labs(
+    title="Missing Values in Gun Violence Dataset",
+    x="Number of Missing Values",
+    y="Variables",
+    caption = "Source: Gun Violence Archive (GVA), 2014-2023. https://www.gunviolencearchive.org")+
+  theme_minimal()+
+  
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.caption = element_text(size = 9, hjust = 0)
+  )
+
+```
+
+Results: `county` and `business_or_school` columns exhibits high missingness. The two columns variables will be retained but not used for initial analysis.
+
+### 2.3 Manipulating Dates with Lubridate
+
+`tidyverse` and `lubridate` packages are used to convert dates into date-time R format, ready for analysis.
+
+```{r}
+#Converting dates
+gun_violence_dataset <- gun_violence_dataset |>
+  mutate(
+    incident_date = as_date(date),
+    incident_year = year(incident_date),
+    incident_month = month(incident_date, label = TRUE, abbr = FALSE),
+    incident_day = day(incident_date),
+    incident_weekday = wday(incident_date, label = TRUE, abbr = FALSE)
+  )
+
+#Table of date + new dates variables
+gun_violence_dataset |>
+  select(date, incident_date, incident_year,
+         incident_month, incident_day, incident_weekday) |>
+  slice_head(n = 5)
+```
+
+#### 2.3.1 Dates summary
+
+```{r}
+gun_violence_dataset |>
+  summarise(
+    missing_dates = sum(is.na(incident_date)),
+    earliest_date = min(incident_date, na.rm = TRUE),
+    latest_date = max(incident_date, na.rm = TRUE)
+  )
+```
+
+### 2.4 Manipulating strings using stringr \_Cleaning `state` and `city` variables.
+
+`str_trim()` function is used to remove unnecessary spaces.
+
+```{r}
+#Cleaning state and city variables
+gun_violence_dataset<- gun_violence_dataset |>
+  mutate(
+    state=str_trim(state),
+    city=str_trim(city)
+  )
+```
+
+```{r}
+#Unique states
+gun_violence_dataset|>
+  summarise( number_of_states = n_distinct(state))
+```
+
+### 2.5 Checking numeric variables
+
+```{r}
+gun_violence_dataset |>
+  summarise(
+    missing_victims_killed = sum(is.na(number_victims_killed)),
+    missing_victims_injured = sum(is.na(number_victims_injured)),
+    negative_victims_killed = sum(number_victims_killed < 0),
+    negative_victims_injured = sum(number_victims_injured < 0)
+  )
+```
+
+### 2.6 Cleaned dataset
+
+```{r}
+gun_violence_dataset|>
+  glimpse()
+gun_violence_dataset|>
+  skim()
+```
+
+#### Analysis Report: (2.1–2.6 Initial data preparation)
+
+Duplicate incident IDs were checked. Missing data was identified and data types confirmed. Dates were reformatted to create date variables, which were then used to generate year, month and day-of-week variables (via the lubridate package). State and city names were harmonized. Event-level variables relating to the number of people killed and injured were maintained.
+
+## 2.7 GEOID Validation & Extracting State and County FIPS Codes.
+
+The Gun Violence dataset is used for identifying State and County where the specific incident occured.
+
+#### **2.7.1 Understanding the GEOID variable**
+
+The `geoid` variable contains a five-digit geographic identifier representing a U.S. county or county-equivalent.
+
+The GEOID variables first two digits identify the state, while the final three identify the county within that state.
+
+#### **2.7.2 Validating the GEOID variable**
+
+Objective: checking valid, missing and incortrectly formatted GEOIDs
+
+```{r}
+
+# 2.7.2 GEOID Validation
+gun_violence_dataset <- gun_violence_dataset |>
+  mutate(geoid = as.character(geoid))
+
+gun_violence_dataset |>
+  summarise(
+    total_records = n(),
+    missing_geoid = sum(is.na(geoid)),
+    valid_geoid = sum(str_detect(geoid, "^[0-9]{5}$"), na.rm = TRUE),
+    invalid_geoid = sum(
+      !str_detect(geoid, "^[0-9]{5}$"),
+      na.rm = TRUE
+    ),
+    
+    unique_geoid = n_distinct(geoid, na.rm = TRUE) ) |>
+  
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+#### 2.7.3 Extracting State and County FIPS Codes from Gun_Violence Dataset using Stringr
+
+Objective: To convert the five-digit GEOID into geographical state and county identifiers.
+
+Purpose: To enable joining of Gun Violence Archive dataset with U.S. Census data
+
+```{r}
+
+# 2.7.3 Extracting State and County FIPS Codes
+
+gun_violence_dataset <- gun_violence_dataset |>
+  mutate( state_fips = str_sub(geoid, 1, 2),
+          county_fips = str_sub(geoid, 3, 5)  )
+
+# Display the extracted geographic identifiers
+gun_violence_dataset |>
+  select(
+    geoid,
+    state,
+    county,
+    state_fips,
+    county_fips
+  ) |>
+  slice_head(n = 10) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+#### 2.7.4 Verifying the Extracted State and County FIPS Codes.
+
+Objective: To make sure the extracted FIPS codes can reconstruct the GEOID original five-digits codes or each incident with available geographic information.
+
+```{r}
+
+# 2.7.4 Verification of Extracted FIPS Codes
+
+gun_violence_dataset <- gun_violence_dataset |>
+  mutate( reconstructed_geoid = str_c(state_fips, county_fips) )
+
+# Verifying reconstructed GEOIDs
+gun_violence_dataset |>
+  
+  summarise(
+    total_records = n(),
+    missing_geoid = sum(is.na(geoid)),
+    matching_geoid = sum( reconstructed_geoid == geoid,  na.rm = TRUE ),
+    non_matching_geoid = sum( reconstructed_geoid != geoid,  na.rm = TRUE )
+  ) |>
+  
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+### 2.7 Saving Clean Dataset
+
+```{r}
+write_csv(
+  gun_violence_dataset,
+  "gun_violence_cleaned.csv"
+)
+```
+
+## **2.8 Joining U.S. Census Data to Recover Missing County Names**
+
+Objective: Use official U.S. Census Bureau data to recover missing county names in our Gun Violence Archive dataset.
+
+Tehniques used: `left_join()`, `mutate()`, `select()`, and `summarise()` techniques.
+
+## **2.8.1 Obtaining Census county reference data.**
+
+Source: **2023 American Community Survey (ACS) 5-Year Census API** ([https://api.census.gov/data/2023/acs/acs5/examples.html](https://api.census.gov/data/2023/acs/acs5/examples.html?utm_source=chatgpt.com))
+
+Used student email to request API Key from official Census API Key registration page of the United State Census Bureau (<https://api.census.gov/data/key_signup.html?utm_source=chatgpt.com>). The key was sent to David's student email.
+
+The private key was executed in the R console using the following code example
+
+Setting API key example done in Console. The API key are kept private. Below code is used on R Console:
+
+**To Continue BEFORE Running the Code Chunk Below,**
+
+**first : RUN CODE BELOW ON CONSOLE: It contain legally obtained API KEY for Census data-set. (without running the key code activation on Console, the Code Chunk below will give error). The above source can also issue anyone personal key.**
+
+Sys.setenv(CENSUS_API_KEY = "*1f035bb289e6c7e055e9ced2f17d19dfe844f550*")
+
+Caution: The API KEY above was issued to David Nganga and activated by him only for Educational Research purposes.
+
+```{r}
+
+# Importing the  Census County Reference Data
+
+# Enter the API key privately in your R console
+census_key <- Sys.getenv("CENSUS_API_KEY")
+
+if (census_key == "") {
+  stop("Set CENSUS_API_KEY before running this code.")
+}
+
+census_url <- paste0(
+  "https://api.census.gov/data/2023/acs/acs5",
+  "?get=NAME&for=county:*&in=state:*",
+  "&key=", census_key
+)
+
+# Retrieve the response as text
+census_response <- readLines(
+  census_url,
+  warn = FALSE
+)
+
+# Confirm the response is JSON
+if (!startsWith(trimws(census_response[1]), "[")) {
+  stop("The Census API did not return JSON. Check your API key.")
+}
+
+# Convert JSON response into a data frame
+census_raw <- jsonlite::fromJSON(
+  paste(census_response, collapse = "\n")
+)
+
+census_counties <- as_tibble(
+  census_raw[-1, , drop = FALSE],
+  .name_repair = "minimal"
+)
+
+names(census_counties) <- census_raw[1, ]
+
+# Prepare geographic identifiers
+census_counties <- census_counties |>
+  mutate(
+    geoid = str_c(state, county),
+    census_county = str_remove(NAME, ",.*$")
+  ) |>
+  select(geoid, census_county) |>
+  distinct(geoid, .keep_all = TRUE)
+
+# Display the first 10 records
+census_counties |>
+  slice_head(n = 10) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+Above table indicates that the Census API Key worked and displayed illustrative matched identifiers
+
+## **2.8.2 Joining Census County Reference Data with the Gun Violence Dataset**.
+
+**Step 1 — Checking duplicated Census GEOIDs**
+
+Expectation:zero duplicate GEOIDs.
+
+```{r}
+census_counties |>
+  summarise(
+    total_counties = n(),
+    unique_geoids = n_distinct(geoid),
+    duplicate_geoids = n() - n_distinct(geoid)
+  )
+```
+
+**Step 2 — Join the two datasets using left_join()**
+
+```{r}
+
+# Join Census County Data
+
+records_before <- nrow(gun_violence_dataset)
+
+gun_violence_dataset <- gun_violence_dataset |>
+  left_join( census_counties, by = "geoid", relationship = "many-to-one"  ) |>
+  mutate(
+    county_original = county,
+    county_filled = coalesce( na_if(str_squish(county), ""), census_county )
+  )
+
+# Verify number of records
+tibble( records_before = records_before,
+        records_after = nrow(gun_violence_dataset))
+
+```
+
+## **2.8.3 — Verifying recovered county names**
+
+objective: Compare the original county variable with the newly created `county_filled` variable.
+
+```{r}
+
+# 2.8.3 Verify Recovered County Names
+
+county_recovery_summary <- gun_violence_dataset |>
+  summarise( total_records = n(),
+             missing_county_before = sum( is.na(county_original) |
+                                            str_squish(coalesce(county_original, "")) == ""),
+    
+    missing_county_after = sum( is.na(county_filled) ),
+    
+    recovered_counties = sum(
+      (
+        is.na(county_original) |
+          str_squish(coalesce(county_original, "")) == ""
+      ) &
+        !is.na(county_filled) ),
+    
+    unmatched_geoid = sum( !is.na(geoid) & is.na(census_county) ) )
+
+county_recovery_summary |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+## **2.8.4 Investigating unmatched GEOIDs**
+
+Objective: To identify which geographic identifiers did not match the Census table.
+
+```{r}
+
+#  Investigating Unmatched GEOIDs
+
+unmatched_counties <- gun_violence_dataset |>
+  filter( !is.na(geoid), is.na(census_county)  ) |>
+  group_by( geoid, state, state_fips, county_fips) |>
+  
+  summarise(  total_incidents = n(), .groups = "drop" ) |>
+  arrange(desc(total_incidents))
+
+# Display unmatched geographic identifiers
+unmatched_counties |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+## **Why Alaska GEOID 02261 did not match**
+
+GEOID `02261` represents the former **Valdez-Cordova Census Area, Alaska**.
+
+Effective January 2, 2019, that area was divided into:
+
+- Chugach Census Area (`02063`)
+
+- Copper River Census Area (`02066`)
+
+Therefore, the former GEOID no longer appears as a single geographic area in the 2023 Census county reference. 
+
+## **2.8.5: Recovering historical county names**
+
+```{r}
+
+# 2.8.5 Recover Historical County Names
+
+historical_counties <- tibble(
+  geoid = c(
+    "09001", "09003", "09005",
+    "09007", "09009", "09011",
+    "09013", "09015", "02261"
+  ),
+  historical_county = c(
+    "Fairfield County",
+    "Hartford County",
+    "Litchfield County",
+    "Middlesex County",
+    "New Haven County",
+    "New London County",
+    "Tolland County",
+    "Windham County",
+    "Valdez-Cordova Census Area"
+  )
+)
+
+# Join historical county names
+gun_violence_dataset <- gun_violence_dataset |>
+  left_join(
+    historical_counties,
+    by = "geoid",
+    relationship = "many-to-one"
+  ) |>
+  mutate(
+    county_filled = coalesce(
+      county_filled,
+      historical_county
+    )
+  )
+
+# Check county recovery after historical matching
+gun_violence_dataset |>
+  summarise(
+    total_records = n(),
+    missing_county_after = sum(is.na(county_filled)),
+    recovered_historical_counties = sum(
+      !is.na(historical_county)
+    )) |>
+  
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+Results: The remaining 45 missing county names are consistent with the 46 records lacking GEOIDs, one of which already had county information.
+
+Methodology: The recovery method above uses historical names only. It does **not** convert former Connecticut counties into current planning regions or former Valdez-Cordova into its successor areas.
+
+### **Analysis Report: ( 2.7–2.8 Geographic identification and county recovery).**
+
+County GEOID (FIPS) codes were confirmed as 5-digit numbers. Of the original 389,850 events, 389,804 had valid 5-digit codes. For 46 events, county codes were missing. Using the 2023 Census-county list, county names were imputed for missing entries (reducing the number of missing county names to just 45). However, historic county codes were not mapped to current county populations (without a geographical mapping).
+
+## **Section 2.9: Integration of U.S. Census Population Data**
+
+Objective : To incorporate Census population estimates into our Gun Violence Analysis Project
+
+## **2.9.1 Importing annual state population estimates from the U.S. Census Bureau**
+
+Methodology:
+
+By using the **American Community Survey (ACS) 5-Year Estimates**, specifically variable `B01003_001E`, which represents total population. This variable is available through the official Census API.
+
+source : ([https://www.census.gov/data/developers/data-sets/acs-5year.html?](https://www.census.gov/data/developers/data-sets/acs-5year.html?utm_source=chatgpt.com))
+
+### **Objective**
+
+To obtain population estimates for all U.S. states and the District of Columbia for the years 2014–2023.
+
+**Step 1 — Confirming Census API key**
+
+Objective: to confirm the previous API Key to import the county reference data (which will be re-used in this step)
+
+```{r}
+census_key <- Sys.getenv("CENSUS_API_KEY")
+
+if (census_key == "") {
+  stop("Census API key not found.")
+}
+```
+
+**Step 2 — Import population data for 2014–2023**
+
+```{r}
+
+# Correct the Census population import function
+
+get_state_population <- function(year) {
+  
+  census_url <- paste0(
+    "https://api.census.gov/data/", year,
+    "/acs/acs5",
+    "?get=NAME,B01003_001E",
+    "&for=state:*",
+    "&key=", census_key
+  )
+  
+  census_raw <- jsonlite::fromJSON(census_url)
+  
+  census_data <- as_tibble(
+    census_raw[-1, , drop = FALSE],
+    .name_repair = "minimal"
+  )
+  
+  names(census_data) <- census_raw[1, ]
+  
+  census_data |>
+    transmute(
+      incident_year = year,
+      state_fips = .data$state,
+      state = NAME,
+      population = as.numeric(B01003_001E)
+    )
+}
+
+# Reimport population data using corrected function
+
+census_population <- purrr::map_dfr(
+  2014:2023,
+  get_state_population
+) |>
+  filter(state != "Puerto Rico") |>
+  arrange(incident_year, state)
+
+# Inspect the imported data
+glimpse(census_population)
+
+census_population |>
+  slice_head(n = 10) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+
+```
+
+A new datasetv called `census_populaton` is created and `gun_violence_dataset` reserved.
+
+### **2.9.2 Verifying the imported Census data**
+
+Objective: To examine the number of records, years, unique states, missing populations, and duplicate state-year combinations.
+
+```{r}
+
+#  Verifying State Population Data
+
+census_population |>
+  summarise(
+    total_records = n(),
+    unique_years = n_distinct(incident_year),
+    unique_states = n_distinct(state_fips),
+    missing_population = sum(is.na(population)),
+    duplicate_state_year = n() -
+      n_distinct(incident_year, state_fips),
+    earliest_year = min(incident_year),
+    latest_year = max(incident_year)
+  ) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+### **2.9.3 Examine population estimates for Michigan**
+
+Objective : verify a familiar state using the `filter()` and `select()` functions from your dplyr lessons.
+
+```{r}
+census_population |>
+  filter(state == "Michigan") |>
+  select(
+    incident_year,
+    state,
+    state_fips,
+    population
+  ) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+```
+
+### **2.9.4: Joining Census Population Data with the Gun Violence Dataset.**
+
+Objective: To add the population of each state for the corresponding year of each gun violence incident, while preserving **all 389,850 original records and existing variables** using `left_join`
+
+**Step 1 — Preparing the Census population table**
+
+Objective: selecting only the variables needed for the join and rename `population` to `state_population`.
+
+```{r}
+
+# Step 1: Preparing Census Population Table
+
+census_population_join <- census_population |>
+  select(
+    state,
+    incident_year,
+    state_population = population
+  )
+
+# Verify that each state-year combination is unique
+census_population_join |>
+  summarise(
+    total_records = n(),
+    unique_state_year = n_distinct(state, incident_year),
+    duplicate_state_year = n() -
+      n_distinct(state, incident_year)
+  ) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+**Step 2 — Joining the two datasets using left_join()**
+
+Objective: To use `state` and `incident_year` as matching keys to join `gun_violence` and `census_population` datasets. This method also allows the 46 gun violence records with missing GEOIDs to receive state population information when their state names are available.
+
+Method important note:Just Run this join once, after the Census population table has been prepared, rerun creates duplicates.
+
+```{r}
+
+# Step 2: Join Gun Violence and Census Population Data
+
+records_before <- nrow(gun_violence_dataset)
+
+gun_violence_dataset <- gun_violence_dataset |>
+  left_join(
+    census_population_join,
+    by = c("state", "incident_year"),
+    relationship = "many-to-one"
+  )
+
+# Verify the number of records
+tibble(
+  records_before = records_before,
+  records_after = nrow(gun_violence_dataset)
+) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+**Step 3 — Verify the population information**
+
+```{r}
+
+# Step 3: Verifying Population Integration
+
+gun_violence_dataset |>
+  summarise(
+    total_records = n(),
+    missing_population = sum(is.na(state_population)),
+    matched_population = sum(!is.na(state_population)),
+    unique_states = n_distinct(state),
+    unique_years = n_distinct(incident_year)
+  ) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+**Step 4 — Display the integrated dataset**
+
+```{r}
+
+# Displaying Gun Violence Records with State Population
+
+gun_violence_dataset |>
+  select(
+    incident_id,
+    incident_year,
+    state,
+    state_fips,
+    county_filled,
+    number_victims_killed,
+    number_victims_injured,
+    state_population
+  ) |>
+  slice_head(n = 10) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+### **2.9.5: Calculating Population-Adjusted Gun Violence Rates (2014–2023)**
+
+Objective: Calculating **state-level gun violence incident, fatality, and injury rates per 100,000 residents.**
+
+## **2.9.5.1** population-adjusted measures Formulae
+
+To calculate three population-adjusted measures for each state and year:
+
+| Measure       | Calculation                                        |
+|---------------|----------------------------------------------------|
+| Incident rate | Total incidents ÷ state population × 100,000       |
+| Fatality rate | Total victims killed ÷ state population × 100,000  |
+| Injury rate   | Total victims injured ÷ state population × 100,000 |
+
+Diffrent states had diffrent population. Hence, The measures allow us to compare recorded gun violence outcomes across states with different population sizes.
+
+### **2.9.5.2 Calculating population-adjusted rates**
+
+Objective: use the same `group_by()`, `summarise()`, `mutate()`, and `arrange()` functions to calculate `Incident rate` , `Fatality rate` and `Injury rate`.
+
+```{r}
+
+# 2.9.5 Population-Adjusted Gun Violence Rates
+
+# Aggregate gun violence outcomes by state and year
+state_year_rates <- gun_violence_dataset |>
+  group_by(state, incident_year) |>
+  summarise(
+    total_incidents = n(),
+    total_victims_killed = sum(
+      number_victims_killed, na.rm = TRUE),
+    total_victims_injured = sum( number_victims_injured, na.rm = TRUE ),
+    state_population = first(state_population), .groups = "drop"  ) |>
+  mutate(
+    incident_rate = round( total_incidents / state_population * 100000, 2),
+    fatality_rate = round( total_victims_killed / state_population * 100000, 2 ),
+    injury_rate = round( total_victims_injured / state_population * 100000, 2 ) ) |>
+  arrange(incident_year, state)
+
+# Display the first 10 rows
+state_year_rates |>
+  slice_head(n = 51) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+### **2.9.5.3 Verifying the calculated rates**
+
+Objective: To check that all state-year groups have valid population denominators and that the rates were calculated successfully.
+
+```{r}
+
+# Verifying Population-Adjusted Rates
+
+state_year_rates |>
+  summarise(
+    total_state_year_groups = n(),
+    unique_states = n_distinct(state),
+    unique_years = n_distinct(incident_year),
+    missing_population = sum(is.na(state_population)),
+    invalid_population = sum(
+      state_population <= 0, na.rm = TRUE
+    ),
+    missing_incident_rates = sum(is.na(incident_rate)),
+    missing_fatality_rates = sum(is.na(fatality_rate)),
+    missing_injury_rates = sum(is.na(injury_rate))
+  ) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+### **2.9.5.4 Verify rates for Michigan**
+
+Objective : To examine Michigan's population-adjusted gun violence rates.
+
+```{r}
+
+# Michigan Population-Adjusted Gun Violence Rates
+state_year_rates |>
+  filter(state == "Michigan") |>
+  select(
+    incident_year,
+    state,
+    total_incidents,
+    total_victims_killed,
+    total_victims_injured,
+    state_population,
+    incident_rate,
+    fatality_rate,
+    injury_rate
+  ) |>
+  flextable() |>
+  colformat_double(
+    j = c("incident_rate", "fatality_rate", "injury_rate"),
+    digits = 2
+  ) |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+### **Analysis Report: ( 2.9 Population integration and rate calculations ).**
+
+ACS state population data (for the period 2014-2023) was merged with the event data (on state and year). All 389,850 events were successfully matched to a corresponding state/year population entry. Analyses were undertaken to generate state/year level summaries (for 50 states plus Washington, DC – 10 years in total). These summaries included event, fatality, and injury rates (per 100,000 people).
+
+## **Section 2.10: Final Validation and Saving the Integrated Datasets.**
+
+Objective: saving the completed datasets from the Census population integration and verified the population-adjusted gun violence rates for 2014–2023.
+
+Methodology used: the `dplyr`, `read_csv()`, and `write_csv()` methodology
+
+### **2.10.1 Final validation of the integrated datasets**
+
+Objective : To verify that our original incident-level dataset and newly created state-year rates table have the correct number of records.
+
+```{r}
+
+#  Final Dataset Validation
+
+# Validate the incident-level dataset
+gun_violence_dataset |>
+  summarise(
+    total_incidents = n(),
+    unique_incidents = n_distinct(incident_id),
+    missing_county = sum(is.na(county_filled)),
+    missing_state_population = sum(is.na(state_population))
+  ) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+# Validate the state-year rates dataset
+state_year_rates |>
+  summarise(
+    total_state_year_groups = n(),
+    unique_states = n_distinct(state),
+    unique_years = n_distinct(incident_year),
+    missing_incident_rates = sum(is.na(incident_rate)),
+    missing_fatality_rates = sum(is.na(fatality_rate)),
+    missing_injury_rates = sum(is.na(injury_rate))
+  ) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+### 2.10.2 Saving Integrated Gun Violence Dataset
+
+```{r}
+
+# 2.10.2 Save Integrated Gun Violence Dataset
+
+write_csv(
+  gun_violence_dataset,
+  "gun_violence_integrated.csv")
+
+# Confirm file was saved
+file.exists("gun_violence_integrated.csv")
+
+```
+
+## **2.10.3 Saving the population-adjusted rates dataset**
+
+Objective: To save the 510 state-year groups separately.
+
+```{r}
+
+# Saving State-Year Population-Adjusted Rates
+
+write_csv(
+  state_year_rates,
+  "state_year_rates.csv"
+)
+
+```
+
+Results: Two files serve different purposes:
+
+| File | Contents | Use |
+|----|----|----|
+| `gun_violence_integrated.csv` | 389,850 incident-level observations | Descriptive analyses |
+| `state_year_rates.csv` | 510 state-year observations | Population-adjusted state comparisons |
+
+**2.10.4 Verifying that the saved files can be reloaded**
+
+Objective: confirm reproducibility
+
+```{r}
+
+# 2.10.4 Verify Saved Datasets
+
+# Reload the saved files into separate objects
+gun_violence_check <- read_csv(
+  "gun_violence_integrated.csv",
+  show_col_types = FALSE
+)
+
+state_year_check <- read_csv(
+  "state_year_rates.csv",
+  show_col_types = FALSE
+)
+
+# Verify saved record counts
+tibble(
+  dataset = c(
+    "Integrated Gun Violence",
+    "State-Year Rates"
+  ),
+  original_rows = c(
+    nrow(gun_violence_dataset),
+    nrow(state_year_rates)
+  ),
+  reloaded_rows = c(
+    nrow(gun_violence_check),
+    nrow(state_year_check)
+  )
+) |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+The new `gun_violence_integrated.csv`  preserves the additional variables, including `county_filled`, `state_fips`, `county_fips`, and `state_population`.
+
+### **Analysis Report: ( 2.10 Final validation and saving ).**
+
+Processed event data was saved and reloaded (still containing 389,850 rows), and rate data was similarly saved and reloaded (510 rows). Numbers remained consistent following reloading.
+
+# Section 3: Exploratory Data Analysis (EDA)
+
+## 3.1 Overall Descriptive Statistics.
+
+Objective: To calculate the total number of incidents, victims killed, victims injured, their means, and standard deviations.
+
+`summarise()`, b`n()`, `sum()`, `mean()`, and `sd()` functions applied in summarising the total recorded incidents, victims killed or injured.
+
+```{r}
+
+# Overall Descriptive Statistics
+overall_summary<- gun_violence_dataset |>
+  summarise(
+    total_incidents = n(),
+    total_victims_killed = sum(number_victims_killed, na.rm = TRUE),
+    total_victims_injured = sum(number_victims_injured, na.rm = TRUE),
+    mean_victims_killed = round(mean(number_victims_killed, na.rm = TRUE), 3),
+    mean_victims_injured = round(mean(number_victims_injured, na.rm = TRUE), 3),
+    sd_victims_killed = round(sd(number_victims_killed, na.rm = TRUE), 3),
+    sd_victims_injured = round(sd(number_victims_injured, na.rm = TRUE), 3)
+  ) 
+
+
+# Display overall descriptive statistics
+
+overall_summary |>
+  pivot_longer(
+    cols = everything(),
+    names_to = "Statistic",
+    values_to = "Value"  ) |>
+  mutate(
+    Value = if_else(
+      str_detect(Statistic, "^total_"),
+      format(round(Value, 0), big.mark = ",", trim = TRUE),
+      sprintf("%.3f", Value)  )) |>
+  flextable() |>
+  set_caption(
+    "Table 1: Overall Descriptive Statistics of Gun Violence Incidents in the United States, 2014-2023" ) |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+### **Analysis Report: ( 3.1 Overall descriptive statistics).**
+
+Across all events analyzed (n=389,850), 143,325 people were killed and 305,283 injured. On average, 0.368 (SD 0.563) and 0.783 (SD 1.059) people were killed and injured per event, respectively. Variability was greater among injured people than among fatalities.
+
+## 3.2 Annual Gun Violence Group-wise Summary Statistics (2014-2023)
+
+`group_by()` and `summarise()` functions are applied
+
+```{r}
+
+#Annual Gun Violence Summary Statistics
+
+annual_summary <- gun_violence_dataset |>
+  group_by(incident_year) |>
+  summarise(
+    total_incidents = n(),
+    total_victims_killed = sum(number_victims_killed, na.rm = TRUE),
+    total_victims_injured = sum(number_victims_injured, na.rm = TRUE),
+    mean_victims_killed = round(mean(number_victims_killed, na.rm = TRUE), 3),
+    mean_victims_injured = round(mean(number_victims_injured, na.rm = TRUE), 3),
+    sd_victims_killed = round(sd(number_victims_killed, na.rm = TRUE), 3),
+    sd_victims_injured = round(sd(number_victims_injured, na.rm = TRUE), 3),
+    .groups = "drop"
+  ) |>
+  arrange(incident_year)
+
+# Display of annual summary statistics
+annual_summary |>
+  flextable() |>
+  autofit() |>
+  theme_zebra()
+
+```
+
+## 3.3 Annual Trend in Gun Violence Incidents (2014-2023) - Line Chart
+
+Objective: To visualize annual changes in gun-violence incidences incidents in the United States between 2014 and 2023, identifying periods of increasing and decreasing incident counts.
+
+ggplot2 is applied for trend visualization.
+
+`geom_line()` and `geom_points()` functions are used to add line to the gragh
+
+`annual summary` table created in section 3.2 is used.
+
+```{r}
+
+# Annual Trends in Gun Violence Incidents
+
+annual_summary |>
+  ggplot(aes(x = incident_year, y = total_incidents)) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_point(color = "darkblue", size = 3) +
+  scale_x_continuous(breaks = 2014:2023) +
+  scale_y_continuous(labels = scales::comma) +
+  labs(
+    title = "Annual Gun Violence Incidents in the United States",
+    subtitle = "Recorded gun violence incidents, 2014-2023",
+    x = "Year",
+    y = "Number of Incidents",
+    caption = "Source: Gun Violence Archive (GVA), 2014-2023. https://www.gunviolencearchive.org"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.caption = element_text(size = 9, hjust = 0)
+  )
+
+```
+
+### **Analysis Report: (3.2–3.3 Annual summaries and time trends)**
+
+The number of events increased from 27,091 in 2014 to a high of 48,474 in 2021, then fell to 43,623 in 2023. Summary statistics (including totals for events, people killed and injured, along with mean and standard deviation values) are presented in a table. A line graph shows how these numbers changed over time, notably showing a sharp rise in events between 2019 and 2020.
+
+### 3.4 State-Level Gun Violence Group-wise Statistics (2014-2023)
+
+Objective:To summarise geographical distribution of gun violence incidents considering all U.S States & Examine states with the maximum recorded incidents
+
+`group_by()`, `summarise()`, `arrange()`, and `slice_head()` functions are used.
+
+```{r}
+
+# 3.4.1 State-Level Gun Violence Summary Statistics
+
+state_summary <- gun_violence_dataset |>
+  group_by(state) |>
+  summarise(
+    total_incidents = n(),
+    total_victims_killed = sum(number_victims_killed, na.rm = TRUE),
+    total_victims_injured = sum(number_victims_injured, na.rm = TRUE),
+    mean_victims_killed = round(mean(number_victims_killed, na.rm = TRUE), 3),
+    mean_victims_injured = round(mean(number_victims_injured, na.rm = TRUE), 3),
+    sd_victims_killed = round(sd(number_victims_killed, na.rm = TRUE), 3),
+    sd_victims_injured = round(sd(number_victims_injured, na.rm = TRUE), 3),
+    .groups = "drop"
+  ) |>
+  arrange(desc(total_incidents))
+
+# Display the top 10 states
+state_summary |>
+  slice_head(n = 10) |>
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+```
+
+```{r}
+
+# 3.4.2Population-Adjusted State-Level Summary Statistics
+
+state_rates_summary <- state_year_rates |>
+  group_by(state) |>
+  summarise(
+    years = n(),
+    total_victims_killed = sum(total_victims_killed),
+    mean_fatality_rate = round(mean(fatality_rate), 3),
+    sd_fatality_rate = round(sd(fatality_rate), 3),
+    pooled_fatality_rate = round(
+      sum(total_victims_killed) /
+        sum(state_population) * 100000, 3
+    ),
+    .groups = "drop"
+  ) |>
+  arrange(desc(pooled_fatality_rate))
+
+# Display top 10 states by population-adjusted fatality rate
+state_rates_summary |>
+  slice_head(n = 10) |>
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+```
+
+All three rate statistics are expressed per 100,000 residents, with the pooled rate representing an annualized measure over the study period.
+
+```{r}
+#3.4.3 Verify the state-level summary
+
+state_rates_summary |>
+  summarise(
+    total_states = n(),
+    missing_rates = sum(is.na(pooled_fatality_rate)),
+    minimum_years = min(years),
+    maximum_years = max(years)
+  )
+```
+
+## 3.5 **Top 10 States by Population-Adjusted Gun Violence Fatality Rate (2014–2023)**
+
+Objective: identify, compare and Visualize 10 highest U.S. States that recorded highest gun-violence incidents.
+
+`geom_col()` , `fct_reorder()` and `coord_flip()` functions are used
+
+`state_summary` created in section 3.4 is used.
+
+```{r}
+
+#3.5.1 Top 10 States by Gun Violence Incidents
+
+state_summary |>
+  slice_max(total_incidents, n = 10) |>
+  mutate(state = fct_reorder(state, total_incidents)) |>
+  ggplot(aes(x = state, y = total_incidents)) +
+  geom_col(fill = "steelblue", color = "black") +
+  coord_flip() +
+  scale_y_continuous(labels = scales::comma) +
+  labs(
+    title = "Top 10 States by Recorded Gun Violence Incidents",
+    subtitle = "United States, 2014-2023",
+    x = "State",
+    y = "Number of Incidents",
+    caption = "Source: Gun Violence Archive (GVA), 2014-2023. https://www.gunviolencearchive.org"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.caption = element_text(size = 9, hjust = 0)
+  )
+
+```
+
+### **population-adjusted bar chart**
+
+```{r}
+
+# 3.5.2 Top 10 States by Population-Adjusted Fatality Rate
+
+state_rates_summary |>
+  slice_head(n = 10) |>
+  ggplot(
+    aes(
+      x = reorder(state, pooled_fatality_rate),
+      y = pooled_fatality_rate)) +
+  geom_col(fill = "steelblue") +
+  coord_flip() +
+  labs(
+    title = "Top 10 States by Gun Violence Fatality Rate",
+    subtitle = "Average annualized rate, 2014-2023",
+    x = "State",
+    y = "Victims Killed per 100,000 Residents per Year",
+    caption = "Sources: Gun Violence Archive (2014-2023); U.S. Census Bureau, ACS 5-Year Estimates (2014-2023)."
+  ) +
+  theme_minimal()
+
+```
+
+### **What the graph represents**
+
+Each bar represents the state's pooled annualized gun violence fatality rate per 100,000 residents across 2014–2023.
+
+The rate is calculated as:
+
+Fatality Rate= \[( Total Victims killed (2014-2023) )/(Sum of Annual State Population(2014-2023) )\]\*100,000
+
+Unlike absolute incident counts, these rates account for differences in population size, making geographic comparisons more meaningful.
+
+### Analysis Report: (3.4–3.5 Geographic comparisons)
+
+Summary statistics for events were initially analyzed by state. Further Census-adjusted analyses were undertaken to compare state-level annualized ‘per 100,000 people’ rates of recorded deaths (rather than simply comparing raw numbers to assess relative risk).
+
+## 3.6 Distribution of Gun Violence Fatalities and injuries (2014-2023)
+
+Objective: Examine victims either killed or injured per each recorded gun violence incident and its distribution using **Histogram** and **Boxplot.**
+
+### 3.6.1 Distribution of victims killed per incident -Histogram
+
+Objective: To examines how frequently different numbers of fatalities occur in recorded gun violence incidents.
+
+`geom_histogram()` is used to visualize fatality count frequencies
+
+```{r}
+
+#Distribution of Victims Killed per Incident
+
+gun_violence_dataset |>
+  ggplot(aes(x = number_victims_killed)) +
+  geom_histogram(alpha = 0.8, binwidth = 1, boundary = -0.5, 
+                 fill = "steelblue", color = "black") +
+  scale_x_continuous(breaks = 0:10) +
+  scale_y_continuous(labels = scales::comma) +
+  coord_cartesian(xlim = c(0, 10)) +
+  labs(
+    title = "Distribution of Victim Fatalities per Gun Violence Incident",
+    subtitle = "United States, 2014-2023",
+    x = "Number of Victims Killed per Incident",
+    y = "Number of Incidents",
+    caption = "Source: Gun Violence Archive (GVA), 2014-2023. https://www.gunviolencearchive.org"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.caption = element_text(size = 9, hjust = 0)
+  )
+
+```
+
+Results: The Histogram shows the recorded incidents against Zero, one, two or more fatalities.
+
+### 3.6.2 Distribution of Victims injured by day type - Boxplot
+
+Objective: To compares the distribution of injuries per incident between weekdays and weekends.
+
+`day_type` categorical variable showing **weekend** and **weekday** created using `lubridate::wday()` and `dplyr::if_else()`.
+
+```{r}
+#weekday and weekend categories creation
+gun_violence_dataset <- gun_violence_dataset |>
+  mutate(
+    day_type = if_else( wday(incident_date) %in% c(1, 7), "Weekend", "Weekday"))
+```
+
+```{r}
+# Distribution of Victims Injured by Day Type
+gun_violence_dataset |>
+  ggplot(aes( x = day_type, y = number_victims_injured, fill = day_type )) +
+  geom_boxplot( alpha = 0.7, outlier.alpha = 0.2 ) +
+  coord_cartesian(ylim = c(0, 5)) +
+  scale_fill_viridis_d() +
+  labs(
+    title = "Distribution of Victims Injured per Gun Violence Incident",
+    subtitle = "Weekday vs. Weekend Comparison, 2014-2023",
+    x = "Day Type",
+    y = "Number of Victims Injured per Incident",
+    fill = "Day Type",
+    caption = "Source: Gun Violence Archive (GVA), 2014-2023. https://www.gunviolencearchive.org"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.caption = element_text(size = 9, hjust = 0)
+  )
+
+```
+
+## 3.7 Monthly and Weekday patterns of Gun Violence Incidents (2014-2023)
+
+Objective: Examine how recorded gun violence incidents vary across months and years. Monthly and weekday examination of recorded incidents to identify patterns
+
+### 3.7.1 Monthly gun violence incidents by year - Heatmap
+
+`incident_year` and `incident_month` variables are used
+
+```{r}
+# Monthly Gun Violence Incidents by Year
+
+monthly_summary <- gun_violence_dataset |>
+  count(
+    incident_year,
+    incident_month,
+    name = "total_incidents"
+  )
+```
+
+```{r}
+# Creating the heatmap
+monthly_summary |>
+  ggplot(aes( x = incident_month, y = factor(incident_year), fill = total_incidents )) +
+  geom_tile(color = "white") +
+  scale_fill_viridis_c(labels = scales::comma) +
+  labs(
+    title = "Monthly Gun Violence Incidents in the United States",
+    subtitle = "Distribution of Recorded Incidents by Month and Year, 2014-2023",
+    x = "Month",
+    y = "Year",
+    fill = "Number of Incidents",
+    caption = "Source: Gun Violence Archive (GVA), 2014-2023. https://www.gunviolencearchive.org"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(face = "bold"),
+    plot.caption = element_text(size = 9, hjust = 0)
+  )
+```
+
+### 3.7.2 Gun- Violence incidents by weekday
+
+Objective: Compare the number of recorded gun violence incidents across the seven days of the week.
+
+`count()`, `ggplot()`, and `geom_col()` functions are used.
+
+The heatmap will help identify months and years with relatively high or low numbers of incidents. Darker or lighter colors will represent differences in recorded incident frequency.
+
+```{r}
+# 3.7.2 Gun Violence Incidents by Weekday
+
+weekday_summary <- gun_violence_dataset |>
+  count(
+    incident_weekday,
+    name = "total_incidents"
+  )
+```
+
+```{r}
+weekday_summary |>
+  ggplot(aes(
+    x = incident_weekday,
+    y = total_incidents,
+    fill = incident_weekday
+  )) +
+  geom_col(color = "black") +
+  scale_fill_viridis_d() +
+  scale_y_continuous(labels = scales::comma) +
+  labs(
+    title = "Gun Violence Incidents by Day of the Week",
+    subtitle = "United States, 2014-2023",
+    x = "Day of the Week",
+    y = "Number of Incidents",
+    fill = "Weekday",
+    caption = "Source: Gun Violence Archive (GVA), 2014-2023. https://www.gunviolencearchive.org"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.caption = element_text(size = 9, hjust = 0),
+    legend.position = "none"
+  )
+
+```
+
+## 3.8 Frequency Table of Gun Violence Incidents by Month and Weekday (2014 -2023).
+
+Objective: 1. Examine seven days of the week in each month to determine frequencies of gun violence incidents recorded in each day and each month.
+
+2\. Creating two-way frequency table for `incident_month` and `incident_weekday` (two categorical variables) and examine their relationship.
+
+`count()`, `group_by()`, `summarise()`, and `pivot_wider()` functons are used to organise data for months and weekdays.
+
+```{r}
+# 3.8 Frequency Table of Gun Violence Incidents by Month and Weekday
+
+month_weekday_frequency <- gun_violence_dataset |>
+  count( incident_month, incident_weekday, name = "total_incidents" ) |>
+  pivot_wider(
+    names_from = incident_weekday,
+    values_from = total_incidents,
+    values_fill = 0
+  ) |>
+  arrange(incident_month)
+
+# Display the frequency table
+month_weekday_frequency |>
+  flextable() |>
+  autofit() |>
+  theme_box()
+```
+
+### **Analysis Report : (3.6–3.8 Distributions and temporal patterns).**
+
+Histograms and box plots were used to analyze distributions of the number of people killed and injured per event. A heat map and bar chart were used to examine variations in events by month and day-of-week. A cross-tabulation (with 12 rows) provided a detailed breakdown of events by month and day-of-week for the whole analysis period. As with other analyses, these outputs show associations; they do not indicate cause-and-effect relationships.
+
+## 3.9 String Manipulation and Joining (2014-2023) Data Using dplyr
+
+objectives:
+
+1.  Examine incidents characteristics
+
+2.  Identify `domestic violence` strings in the reported incidents.
+
+3.  summarize the `domestic violence` incidents in two related tables using `group_by` and `summarise`
+
+4.  Join the tables by applying `left_join()` and present domestic violence summary in a formatted table.
+
+### 3.9.1 Manipulating incident characteristics using `stringr`
+
+incident_characteristics column entailed gun-violence records with multiple characteristics. They were seperated by line breaks ( \_ ).
+
+The texts are cleaned and domestic violence description identified.
+
+```{r}
+
+# 3.9.1 String Manipulation
+
+gun_violence_dataset <- gun_violence_dataset |>
+  
+  #Replacing line breaks with semicolons
+  mutate( incident_details = str_replace_all( incident_characteristics,  "[\\r\\n]+", "; " ),
+          
+          #Removing unnecessary whitespace between words
+          incident_details = str_squish(incident_details),
+          
+          #Detecting descriptions mentioning domestic violence
+          domestic_violence_flag = str_detect( incident_details,regex("domestic violence", ignore_case = TRUE) )
+  )
+
+# Examining the new variables
+gun_violence_dataset |>
+  select( incident_characteristics,  incident_details, domestic_violence_flag) |>
+  slice_head(n = 10)
+
+```
+
+Assumption: missing incidents are treated as missing and not domestic violence.
+
+### 3.9.2 Summary Table 1: State-Year gun violence incidents
+
+Dataset is grouped by state and incident_year to find total incidents, victims killed and victims injured.
+
+```{r}
+
+# State-Year Gun Violence Summary
+
+state_year_summary <- gun_violence_dataset |>
+  group_by(state, incident_year) |>
+  summarise(
+    total_incidents = n(),
+    total_victims_killed = sum(number_victims_killed, na.rm = TRUE),
+    total_victims_injured = sum(number_victims_injured, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+state_year_summary |>
+  head(10) |>
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+
+```
+
+```{r}
+
+# Verifying State-Year Summary
+
+state_year_summary |>
+  summarise(
+    total_groups = n(),
+    total_incidents = sum(total_incidents),
+    total_killed = sum(total_victims_killed),
+    total_injured = sum(total_victims_injured)
+  )
+
+```
+
+### 3.9.3 Summary Table 2: Domestic Violence mentioned.
+
+```{r}
+
+# Table 2: Domestic Violence Mentions
+
+domestic_violence_summary <- gun_violence_dataset |>
+  group_by(state, incident_year) |>
+  summarise(
+    domestic_violence_mentions = sum( domestic_violence_flag, na.rm = TRUE ),
+    records_with_descriptions = sum( !is.na(domestic_violence_flag) ), .groups = "drop"
+  )
+
+domestic_violence_summary |>
+  head(10) |>
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+```
+
+Note: `domestic_violence_mentions` only considers records whose decription mentions the words "domestic violence" other domestic violence terminologies are skipped.
+
+```{r}
+
+# Verify Domestic Violence Summary
+
+domestic_violence_summary |>
+  summarise(
+    total_groups = n(),
+    total_domestic_mentions = sum(domestic_violence_mentions),
+    total_records_with_descriptions = sum(records_with_descriptions)
+  )
+
+```
+
+### 3.9.4 Joining Summary Table 1 & Summary Table 2 using `left_join()`
+
+`state` and `incident_year` are used as the matching keys.
+
+Objective: Percentage calculation of `domestic violence` records
+
+```{r}
+
+# 3.9.4 Joining State-Year Summary Tables
+
+state_year_joined <- state_year_summary |>
+  left_join( domestic_violence_summary, by = c("state", "incident_year") ) |>
+  
+  mutate(
+    domestic_violence_pct = round( 
+      100 * domestic_violence_mentions / records_with_descriptions, 2) ) |>
+  
+  arrange(desc(total_incidents))
+
+# Verify that the join did not multiply rows
+nrow(state_year_summary)
+nrow(state_year_joined)
+
+# Display the joined table
+state_year_joined |>
+  head(10) |>
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+```
+
+```{r}
+
+# Final verification of joined summary table
+
+state_year_joined |>
+  summarise(
+    total_rows = n(),
+    unique_state_years = n_distinct(state, incident_year),
+    missing_percentages = sum(is.na(domestic_violence_pct)),
+    total_incidents = sum(total_incidents)
+  )
+
+```
+
+### **Analysis Report: (3.9.1–3.9.4 Incident text and joined summaries).**
+
+Event details were processed using functions such as str_replace_all() and str_squish(). Records containing references to ‘domestic violence’ were identified using str_detect(). State/year level summaries were then merged using left_join() with both the full event data and a subset of events referencing domestic violence. Following merging, 510 state/year groupings remained. Of the 389,748 events with accessible details, 23,058 (5.92%) referred to domestic violence. Again, absence of domestic violence references does not imply that domestic violence was not referenced for these events. There were 102 events for which details could not be processed.
+
+# **Section 4 — Monte Carlo Permutation Test**
+
+## **4.1 Research Questions and Hypotheses**
+
+Objective: To examines whether the mean number of victims injured or killed per recorded gun violence incident differs between selected groups in the United States from 2014 to 2023. Two Monte Carlo permutation tests will be conducted.
+
+### **Research Question 1: Weekday versus Weekend Gun Violence Injuries RQ1:**
+
+**Is there a statistically significant difference in the mean number of victims injured per recorded gun violence incident between weekdays and weekends in the United States from 2014 to 2023?**
+
+**Null hypothesis (**$H_0$):
+
+$$
+\mu_{\text{weekday}} = \mu_{\text{weekend}}
+$$
+
+**Alternative hypothesis (**$H_1$):
+
+$$
+\mu_{\text{weekday}} \neq \mu_{\text{weekend}}
+$$
+
+Significance level: $\alpha = 0.05$.
+
+- Response variable: number_victims_injured
+- Grouping variable: day_type (Weekday or Weekend)
+- Statistical method: Two-sided permutation test using a two-sample t-statistic.
+
+### **Research Question 2: Domestic Violence Mentions and Fatalities**
+
+**RQ2:** Is there a statistically significant difference in the mean number of victims killed per recorded gun violence incident between incidents whose descriptions mention domestic violence and those whose descriptions do not?
+
+**Null hypothesis (**$H_0$):
+
+$$
+\mu_{\text{DV mentioned}} = \mu_{\text{DV not mentioned}}
+$$
+
+**Alternative hypothesis (**$H_1$):
+
+$$
+\mu_{\text{DV mentioned}} \neq \mu_{\text{DV not mentioned}}
+$$
+
+Significance level: $\alpha = 0.05$.
+
+- Response variable:`number_victims_killed`
+
+- Grouping variable:`domestic_violence_flag` (`TRUE` or `FALSE`)
+
+- Statistical method: Two-sided permutation test using a two-sample t-statistic.
+
+## **4.2 Monte Carlo Permutation Test 1: Weekday versus Weekend Injuries**
+
+**Research question:** Is there a statistically significant difference in the mean number of victims injured per gun violence incident between weekdays and weekends?
+
+### 4.2\_**Step 1 — Preparing the data and calculating descriptive statistics**
+
+```{r}
+
+# Monte Carlo Permutation Test 1
+# Weekday versus Weekend Injuries
+
+# Prepare the data
+set.seed(123)
+
+permutation_data_1 <- gun_violence_dataset |>
+  filter(
+    !is.na(incident_weekday),
+    !is.na(number_victims_injured)) |>
+  mutate(
+    day_type = if_else(
+      incident_weekday %in% c("Saturday", "Sunday"),
+      "Weekend",
+      "Weekday" )) |>
+  slice_sample(n = 5000)
+
+# Descriptive statistics for each group
+permutation_data_1 |>
+  group_by(day_type) |>
+  summarise(
+    Mean = round(mean(number_victims_injured), 3),
+    n = n(),
+    SD = round(sd(number_victims_injured), 3),
+    Variance = round(var(number_victims_injured), 3),
+    .groups = "drop" ) |>
+  
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+```
+
+## 4.2\_**Step 2 — Calculating the observed test statistic**
+
+```{r}
+
+#  Monte Carlo Permutation Test 1
+# Weekday versus Weekend Injuries
+
+# Prepare the data
+set.seed(123)
+
+permutation_data_1 <- gun_violence_dataset |>
+  filter(
+    !is.na(incident_weekday),
+    !is.na(number_victims_injured)) |>
+  mutate(
+    day_type = if_else(
+      incident_weekday %in% c("Saturday", "Sunday"),
+      "Weekend",
+      "Weekday")) |>
+  slice_sample(n = 5000)
+
+# Descriptive statistics for each group
+permutation_data_1 |>
+  group_by(day_type) |>
+  summarise(
+    Mean = round(mean(number_victims_injured), 3),
+    n = n(),
+    SD = round(sd(number_victims_injured), 3),
+    Variance = round(var(number_victims_injured), 3),
+    .groups = "drop") |>
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+```
+
+```{r}
+
+# Step 2: Calculating the observed test statistic
+
+observed_test_1 <- t.test(
+  formula = number_victims_injured ~ day_type,
+  data = permutation_data_1,
+  alternative = "two.sided")
+
+observed_statistic_1 <- observed_test_1 |>
+  broom::tidy() |>
+  pull(statistic)
+
+# Verify that the statistic exists
+observed_statistic_1
+
+```
+
+## 4.2\_**Step 3 — Generate 500 permutation statistics**
+
+```{r}
+
+# Number of permutations
+n_permutations_1 <- 500
+
+# Create a vector to store test statistics
+permutation_statistics_1 <- vector(
+  length = n_permutations_1 )
+
+set.seed(123)
+
+# Generate permutation test statistics
+for (p in 1:n_permutations_1) {
+  
+  permutation_statistics_1[p] <- t.test(
+    formula = number_victims_injured ~ day_type,
+    alternative = "two.sided",
+    data = permutation_data_1 |>
+      mutate(
+        day_type = sample(day_type, replace = FALSE)  )  ) |>
+    broom::tidy() |>
+    pull(statistic)
+  
+}
+
+```
+
+## 4.2\_**Step 4 — Visualize the null distribution**
+
+Objective: show the 2.5th and 97.5th percentiles as approximate rejection boundaries.
+
+```{r}
+
+# Calculate two-sided critical values
+critical_values_1 <- quantile(
+  permutation_statistics_1,
+  probs = c(0.025, 0.975))
+
+# Visualize the permutation distribution
+tibble(
+  test_statistic = permutation_statistics_1) |>
+  ggplot(aes(x = test_statistic)) +
+  geom_histogram(
+    bins = 30,
+    fill = "steelblue",
+    color = "white") +
+  geom_vline(
+    xintercept = critical_values_1,
+    color = "red",
+    linewidth = 1) +
+  geom_vline(
+    xintercept = observed_statistic_1,
+    color = "darkblue",
+    linetype = "dotted",
+    linewidth = 1.2) +
+  labs(
+    title = "Permutation Test: Weekday versus Weekend Injuries",
+    subtitle = "Null distribution from 500 permutations",
+    x = "Two-Sample t-Test Statistic",
+    y = "Frequency",
+    caption = "Source: Gun Violence Archive, 2014-2023.") +
+  theme_minimal()
+
+```
+
+## 4.2\_**Step 5 — Calculating the permutation p-value**
+
+```{r}
+
+# Step 5: Calculate the two-sided permutation p-value
+
+permutation_p_value_1 <- (
+  sum(
+    abs(permutation_statistics_1) >=
+      abs(observed_statistic_1)) + 1
+) / (n_permutations_1 + 1)
+
+# Display the final results
+tibble(
+  observed_t_statistic = round(observed_statistic_1, 3),
+  permutation_p_value = round(permutation_p_value_1, 4),
+  significance_level = 0.05,
+  significant = permutation_p_value_1 < 0.05 ) |>
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+```
+
+**Results and Interpretation**:
+
+Because (p=0.0020\<0.05), we reject the null hypothesis. The result also meets the Bonferroni-adjusted threshold of 0.025 for our two research questions.
+
+### Analysis Report : (4.1-4.2 Hypotheses and study design)
+
+Two two-tailed permutation tests were conducted to compare mean values for different groups. Firstly, events occurring on weekdays vs. weekends were analyzed to compare the mean number of people injured per event. Secondly, the mean number of people killed per event was compared for events that did and did not reference domestic violence. For both tests, the null hypothesis assumed that mean values were equivalent for the two groups. Alternative hypothesis indicated that mean value differed. A nominal 5% significant level was used (with a Bonferroni-corrected significance level of 0.025 for both tests combined).
+
+## **4.3 Monte Carlo Permutation Test 2: Domestic Violence Mentions and Fatalities**
+
+Research Question:
+
+**Is there a statistically significant difference in mean fatalities per incident between records mentioning domestic violence and records not mentioning domestic violence?**
+
+variable used is the existing `domestic_violence_flag` variable from Section 3.9.1
+
+## 4.3\_**Step 1 — Prepare data and calculate descriptive statistics.**
+
+```{r}
+
+# 4.3.1 Monte Carlo Permutation Test 2
+# Domestic Violence Mentions and Fatalities
+
+# Prepare data
+set.seed(456)
+
+permutation_data_2 <- gun_violence_dataset |>
+  filter(
+    !is.na(domestic_violence_flag),
+    !is.na(number_victims_killed)) |>
+  mutate(
+    domestic_group = if_else(
+      domestic_violence_flag,
+      "DV Mentioned",
+      "DV Not Mentioned")) |>
+  
+  slice_sample(n = 5000)
+
+# Calculate descriptive statistics
+permutation_data_2 |>
+  group_by(domestic_group) |>
+  summarise(
+    Mean = round(mean(number_victims_killed), 3),
+    n = n(),
+    SD = round(sd(number_victims_killed), 3),
+    Variance = round(var(number_victims_killed), 3),
+    .groups = "drop" ) |>
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+```
+
+\
+The above table will compare fatalities per incident between the two groups.
+
+## 4.3\_ **Step 2 — Calculate the observed t-statistic**
+
+```{r}
+
+# Observed two-sample t-test
+
+observed_test_2 <- t.test(
+  formula = number_victims_killed ~ domestic_group,
+  data = permutation_data_2,
+  alternative = "two.sided")
+
+# Extract observed statistic
+observed_statistic_2 <- observed_test_2 |>
+  broom::tidy() |>
+  pull(statistic)
+
+observed_statistic_2
+
+```
+
+## 4.3\_**Step 3 — Generate 500 permutation statistics**
+
+Method:use of `for` loop and `sample()` approach
+
+```{r}
+
+# Number of permutations
+n_permutations_2 <- 500
+
+# Create vector for test statistics
+permutation_statistics_2 <- vector(
+  length = n_permutations_2)
+
+set.seed(456)
+
+# Permutation simulation
+for (p in 1:n_permutations_2) {
+  
+  permutation_statistics_2[p] <- t.test(
+    formula = number_victims_killed ~ domestic_group,
+    alternative = "two.sided",
+    data = permutation_data_2 |>
+      mutate(
+        domestic_group = sample(
+          domestic_group,
+          replace = FALSE
+        ))) |>
+    broom::tidy() |>
+    pull(statistic)
+}
+
+```
+
+## 4.3\_**Step 4 — Visualize the permutation distribution**
+
+```{r}
+
+# Two-sided critical values
+critical_values_2 <- quantile(
+  permutation_statistics_2,
+  probs = c(0.025, 0.975)
+)
+
+# Plot permutation histogram
+tibble(
+  test_statistic = permutation_statistics_2 ) |>
+  ggplot(aes(x = test_statistic)) +
+  geom_histogram(
+    bins = 30,
+    fill = "steelblue",
+    color = "white"  ) +
+  geom_vline(
+    xintercept = critical_values_2,
+    color = "red",
+    linewidth = 1 ) +
+  geom_vline(
+    xintercept = observed_statistic_2,
+    color = "darkblue",
+    linetype = "dotted",
+    linewidth = 1.2) +
+  labs(
+    title = "Permutation Test: Domestic Violence Mentions and Fatalities",
+    subtitle = "Null distribution from 500 permutations",
+    x = "Two-Sample t-Test Statistic",
+    y = "Frequency",
+    caption = "Source: Gun Violence Archive, 2014-2023."
+  ) +
+  theme_minimal()
+
+```
+
+The blue dotted line represents the observed statistic, while the red solid lines represent the approximate two-sided 5% rejection boundaries.
+
+## 4.3\_**Step 5 — Calculate the permutation p-value**
+
+```{r}
+
+# Calculate the two-sided permutation p-value
+
+permutation_p_value_2 <- (
+  sum(
+    abs(permutation_statistics_2) >=
+      abs(observed_statistic_2) ) + 1) / (n_permutations_2 + 1)
+
+# Display final test results
+tibble(
+  observed_t_statistic = round(observed_statistic_2, 3),
+  permutation_p_value = round(permutation_p_value_2, 4),
+  significance_level = 0.05,
+  significant = permutation_p_value_2 < 0.05
+) |>
+  
+  flextable() |>
+  autofit() |>
+  theme_box()
+
+```
+
+**Results / interpretation:**
+
+Because (p=0.0020\<0.05 ), we reject the null hypothesis. The result also meets our Bonferroni-adjusted significance threshold of 0.025.
+
+The positive t-statistic indicates that the mean fatalities per incident were higher in the **DV Mentioned** group than in the **DV Not Mentioned** group, based on the group ordering used in our R code.
+
+### **Analysis Report: (4.3 Domestic violence mentions and fatalities).**
+
+For another reproducibly randomly selected subset of 5,000 events (with accessible details), a t-statistic of 5.492 was obtained to compare the mean number of people killed per event for events referencing and not referencing domestic violence. Again, with 500 label permutations, a two-tailed p-value of 0.0020 was obtained. The null hypothesis was rejected. The positive sign of the t-statistic indicates that the mean number of people killed per event was greater for events with details referencing domestic violence. Detailed mean values for each group were not available in confirmed versions of outputs; these are not provided here.
+
+## **Analysis Report: Combined interpretation and limitations**
+
+Both tests detected significant differences (at both the nominal 0.05 level and the more stringent Bonferroni-corrected 0.025 level). Neither test controlled for geographical and/or time-based grouping when permuting labels. Furthermore, whilst variances differed between weekday and weekend events, care should be taken when interpreting results as groups may not be exchangeable, and differential reporting of events may occur. As noted above, results only reflect associations between variables relating to analyzed events. They do not indicate cause-and-effect relationships nor provide nationwide statistics relating to deaths.
+
+# Section 5 \_ Conclusions and Main Takeaways
+
+Significant variation in the number of recorded gun violence events occurred across the USA between 2014 and 2023, with a peak in 2021 followed by a reduction. Neither the number of people killed and/or injured nor event numbers were evenly distributed across time and geographical locations. Whilst Census-adjusted state-level data can be used to make more equitable comparisons between states (rather than comparing raw numbers), the text analysis of events to detect references to domestic violence highlighted a useful subset of events. However, this analysis relies upon accurate and appropriately worded event details.
+
+Both permutation tests identified significant differences between mean values for defined groups. Events occurring on weekends had a higher mean number of injured people per event than events occurring on weekdays. Similarly, events that referenced domestic violence had a higher mean number of people killed per event than those that did not. As noted above, these observations should guide further analysis, rather than asserting cause-and-effect relationships. Improved methods for classifying gun violence events, alongside official statistics relating to deaths, could be used to further explore this topic. 6. Contributions of Group Members
+
+# Section 6 \_ Team members contribution
+
+## Team Members and Contributions
+
+| **Member** | **Contribution — complete before submission** |
+|:---|:---|
+| **Caroline Alexander** | Data cleaning, visualizations, writing, review, presentation. |
+| **David Nganga** | Census Data integration, statistical hypothesis testing, documentation, review, presentation. |
+
+# **Section 7. References**
+
+Gun Violence Archive. (n.d.). Gun Violence Archive: Gun violence incident data. <https://www.gunviolencearchive.org/>
+
+U.S. Census Bureau. (n.d.). American Community Survey (ACS) 5-year data (2014–2023). <https://www.census.gov/programs-surveys/acs>
+
+U.S. Census Bureau. (n.d.). Census data application programming interface (API). <https://www.census.gov/data/developers/data-sets.html>
+
+## **7.1 Data Sources**
+
+Gun Violence Archive (GVA): The primary dataset contains 389,850 recorded gun violence incidents between January 1, 2014, and December 31, 2023. It supports the descriptive statistics, temporal analysis, geographic comparisons, domestic violence analysis, and permutation tests.
+
+U.S. Census Bureau: American Community Survey population estimates were integrated with the gun violence dataset to calculate state-level incident, fatality, and injury rates per 100,000 residents.
+
+Census County Reference Data: Geographic identifiers were used to recover missing county names and improve geographic completeness. Historical county boundaries and identifier changes were considered during the integration process.
+
+# **Section 8 — Appendix and Reproducibility**
+
+## 8. Appendix and Reproducibility
+
+### 8.1 Datasets
+
+The analysis used Gun Violence Archive (GVA) incident records covering January 1, 2014, through December 31, 2023, and population estimates from the U.S. Census Bureau's American Community Survey.
+
+The final datasets include:
+
+- `gun_violence_geo.csv`: Original incident dataset.
+- `gun_violence_cleaned.csv`: Cleaned incident data.
+- `gun_violence_integrated.csv`: Gun violence records integrated with Census geographic and population information.
+- `state_year_rates.csv`: Population-adjusted state-year incident, fatality, and injury rates.
+
+### 8.2 R Packages
+
+The project used R and RStudio, with the following packages:
+
+- **tidyverse:** Data manipulation, cleaning, and visualization.
+- **dplyr:** Group-wise summaries and joining datasets.
+- **stringr:** Cleaning incident descriptions.
+- **lubridate:** Extracting and analyzing date components.
+- **ggplot2:** Statistical visualizations.
+- **flextable:** Formatting summary tables.
+- **broom:** Extracting statistical test results.
+- **jsonlite:** Processing Census API responses.
+
+### 8.3 Reproducibility
+
+Data cleaning, statistical summaries, visualizations, and hypothesis tests were implemented in Quarto using R.
+
+The project analyzed 389,850 gun violence incidents and constructed 510 state-year population-adjusted observations.
+
+Two Monte Carlo permutation tests were performed using reproducible random samples of 5,000 incidents and 500 permutations per test.
+
+Random seeds were specified to ensure that the sampling and permutation procedures could be reproduced.
+
+### 8.4 Data Dictionary for Reproducibility.(Description, measurement units, and data types of study variables.)
+
+This report analyzed data relating to gun violence events in the USA from 1st Jan 2014 to 31st Dec 2023. We added variables to the original GVA data, including date-derived variables (year, month, and day of week), geographic information, and state and county details. Population data for each state was also added.
+
+## Variable Description
+
+| **Variable** | **Description/unit** | **Type** |
+|:---|:---|:---|
+| `incident_id` | Unique recorded incident identifier | Identifier |
+| `date / incident_year` | Incident date and derived calendar year | Date/integer |
+| `state / county_filled` | State and recovered county name | Categorical |
+| `geoid` | Five-digit county FIPS identifier | Character |
+| `number_victims_killed` | Victims killed per incident (persons) | Numeric count |
+| `number_victims_injured` | Victims injured per incident (persons) | Numeric count |
+| `incident_characteristics` | Text describing the incident | Character |
+| `domestic_violence_flag` | Description contains domestic violence terminology | Logical |
+| `state_population` | ACS state population estimate (persons) | Numeric |
+| `fatality_rate` | Recorded deaths per 100,000 residents per year | Numeric |
+
+Before imputing missing values, 389,065 and 316,795 entries were missing for county and business/school, respectively.
+
+### 8.5 Project Files and Submission
+
+The final submission will include the Quarto source file (`.qmd`), the rendered HTML report, required datasets, and Presentation power point slides and supporting project files.
+
+All files are saved under one folder named "**Gun_Violence_Analysis_Research_Project"**
